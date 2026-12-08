@@ -2,7 +2,7 @@
 
 Zero-dependency local development toolkit and AI agent skill for **Kindelia** and **NanoBend**.
 
-Compiles directly against `kindelia-chain/clang/` (without modifying upstream consensus code), replacing 30–90 second PoW node test loops with **sub-100 ms offline simulation** and **< 2 second instant local devnet deploys**.
+Compiles directly against `kindelia/clang/` (without modifying upstream consensus code), replacing 30–90 second PoW node test loops with **sub-100 ms offline simulation** and **< 2 second instant local devnet deploys**.
 
 ## What's Inside
 
@@ -10,7 +10,7 @@ Compiles directly against `kindelia-chain/clang/` (without modifying upstream co
 |---|---|---|
 | `build/kindelia-sim` | Offline multi-file NanoBend checker (`check`), expression evaluator (`eval`), and stateful VM REPL (`session` with `snapshot`/`revert`) | **1–60 ms** |
 | `build/kindelia-devnode` | Local Kindelia node with `--instant` (synchronous mining on `POST /tx`), `--mine-init N`, `POST /simulate` (dry-run), and `POST /dev/mine` | **< 2 s** full deploy |
-| `build/kindelia` | Reference Kindelia CLI built from `kindelia-chain/clang/kindelia.c` | — |
+| `build/kindelia` | Reference Kindelia CLI built from `kindelia/clang/kindelia.c` | — |
 | `lib/sim.mjs` | Node.js client for `kindelia-sim` (`KindeliaSim`, `simCheckFiles`, `simEval`, `checkProjectModules`) | — |
 | `lib/client.mjs` | Serialized HTTP + CLI wallet wrapper (`KindeliaClient`, `computeContractAddr`) | — |
 | `lib/deploy.mjs` | Incremental Book deployer (`deployModules`) that reuses unchanged `@N` entries via `GET /book` | **~50 ms** on no-op |
@@ -24,7 +24,7 @@ Compiles directly against `kindelia-chain/clang/` (without modifying upstream co
 ### Prerequisites
 - `gcc` or `clang` with POSIX pthreads (Linux / macOS / WSL2)
 - Node.js `>= 20` (zero npm packages required)
-- A checkout of `kindelia-chain` next to this repo (`../kindelia-chain`), or pass `KINDELIA_CHAIN_DIR=/path/to/kindelia-chain`
+- A checkout of `kindelia` next to this repo (`../kindelia`), or pass `KINDELIA_DIR=/path/to/kindelia`
 
 ### Build & Verify
 
@@ -40,10 +40,10 @@ npm test
 npm run demo
 ```
 
-To point at `kindelia-chain` elsewhere on disk:
+To point at `kindelia` elsewhere on disk:
 
 ```bash
-make CHAIN_DIR=/path/to/kindelia-chain/clang
+make CHAIN_DIR=/path/to/kindelia/clang
 ```
 
 ## CLI Reference
