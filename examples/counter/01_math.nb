@@ -1,0 +1,13 @@
+// 01_math.nb — Minimal reusable NanoBend arithmetic helpers
+
+U = U64;
+B = ⊤ | ⊤;
+
+add : U & U → U = λ! λa. λb. [a + b];
+
+sub_go : B & U & U → U = λ! λ{
+  -: λ$ λ! λ-a. λ-b. 0;
+  +: λ$ λ! λa. λb. [a - b];
+};
+
+sub_sat : U & U → U = λ! λ+a. λ+b. sub_go([b < a], a, b);

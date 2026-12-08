@@ -1,0 +1,8 @@
+build/
+.devchain/
+.chain/
+*.key
+*.sent
+node_modules/
+.DS_Store
+tmp/

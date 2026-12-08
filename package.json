@@ -1,0 +1,24 @@
+{
+  "name": "kindelia-devkit",
+  "version": "0.1.0",
+  "type": "module",
+  "private": false,
+  "description": "Fast offline NanoBend simulator, instant-block local devnode, incremental deployer, and AI agent skill for Kindelia.",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {},
+  "scripts": {
+    "build": "make",
+    "test": "node tests/test_devkit.mjs",
+    "demo": "node examples/counter/demo.mjs"
+  },
+  "exports": {
+    ".": "./lib/index.mjs",
+    "./sim": "./lib/sim.mjs",
+    "./client": "./lib/client.mjs",
+    "./wallet": "./lib/wallet_offline.mjs",
+    "./nanobend": "./lib/nanobend.mjs",
+    "./deploy": "./lib/deploy.mjs"
+  }
+}

@@ -1,0 +1,46 @@
+// 02_counter.nb — Minimal stateful Counter contract using {{MATH.*}}
+// State: S = U64
+// Commands (argm = [cmd, delta]):
+//   cmd = 1 -> add delta (default 1)
+//   cmd = 2 -> sub_sat delta (default 1)
+//   other   -> read current value
+
+U  = U64;
+B  = ⊤ | ⊤;
+S  = U64;
+IO = (S & @1) | (@2 & S);
+
+pop0 : @1 → U & @1 = λ{
+  -: λ$ (0, -$);
+  +: λ! λx. λxs. (x, xs);
+};
+
+pop1 : @1 → U = λ{
+  -: λ$ 1;
+  +: λ! λx. λ-xs. x;
+};
+
+step_val : S → IO = λ+v. -(v, +(v, -$));
+
+dispatch : B & B & S & U → IO = λ! λ{
+  -: λ$ λ! λ{
+    -: λ$ λ! λst. λ-delta. step_val(st);
+    +: λ$ λ! λst. λdelta. step_val({{MATH.sub_sat}}(st, delta));
+  };
+  +: λ$ λ! λ-is_dec. λ! λst. λdelta. step_val({{MATH.add}}(st, delta));
+};
+
+counter_step : S & U & @1 → IO = λ! λst. λ! λ+cmd. λrest.
+  dispatch([cmd == 1], [cmd == 2], st, pop1(rest));
+
+counter_next : S & U & @1 → IO = λ! λst. λ! λcmd. λrest.
+  counter_step(st, cmd, rest);
+
+counter_init : @1 → S = λ{
+  -: λ$ 0;
+  +: λ! λv. λ-rest. v;
+};
+
+counter_main : S & @0 & U64 & U64 & @1 → IO =
+  λ! λst. λ! λ-from. λ! λ-coin. λ! λ-h. λargm.
+  counter_next(st, pop0(argm));
