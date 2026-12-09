@@ -1,7 +1,7 @@
 // Kindelia Sim — Consensus-Exact Offline NanoBend Compiler, Checker & Stateful VM Runner
 //
-// Compiles directly against ../kindelia-chain/clang/ WITHOUT modifying a single
-// file inside kindelia-chain/.
+// Compiles directly against ../kindelia/clang/ WITHOUT modifying a single
+// file inside kindelia/.
 //
 // Subcommands:
 //   kindelia-sim check <file1.nb> [file2.nb ...]
@@ -151,8 +151,6 @@ typedef struct {
   u64     retr_count;
   u64     work_budget;
   u64     work_used;
-  u64     cold_work;
-  u64     effective_work;
   int64_t cells_delta;
   u64     tx_bytes;
   u64     code_cells;
@@ -243,7 +241,7 @@ static void sim_exec_body(Val* root, Hash from, u64 height, const char* body,
 
   Exec e = {&next, height, work, 0, malloc(4 * sizeof(Call)), 1, 4, NULL, {0}};
 
-  FUEL = LEFT = work;
+  FUEL = work;
   u32 ok = body_load(copy, &entry, &last);
   e.work = FUEL;
   if (!ok) {
@@ -276,10 +274,7 @@ static void sim_exec_body(Val* root, Hash from, u64 height, const char* body,
     } else {
       e.work = FUEL;
       u64 work_used = work >= e.work ? work - e.work : work;
-      u64 cold_work = work >= LEFT   ? work - LEFT   : work;
       out->work_used      = work_used;
-      out->cold_work      = cold_work;
-      out->effective_work = work_used > cold_work ? work_used : cold_work;
       out->code_cells     = e.code;
 
       u64 kept_cells = val_keep(&next, TYPE_MAP); // Also runs heap_back().
@@ -302,10 +297,7 @@ static void sim_exec_body(Val* root, Hash from, u64 height, const char* body,
     }
   } else {
     u64 work_used = work >= e.work ? work - e.work : work;
-    u64 cold_work = work >= LEFT   ? work - LEFT   : work;
     out->work_used      = work_used;
-    out->cold_work      = cold_work;
-    out->effective_work = work_used > cold_work ? work_used : cold_work;
     heap_back();
     vm_undo(mark);
   }
@@ -317,12 +309,10 @@ static void sim_exec_body(Val* root, Hash from, u64 height, const char* body,
 }
 
 static void j_sim_result(Bytes* b, const SimResult* r) {
-  bytes_print(b, "\"ok\":%s,\"work_used\":%llu,\"cold_work\":%llu,\"effective_work\":%llu,"
+  bytes_print(b, "\"ok\":%s,\"work_used\":%llu,"
                  "\"cells_delta\":%lld,\"tx_bytes\":%llu,\"why\":",
               r->ok ? "true" : "false",
               (unsigned long long)r->work_used,
-              (unsigned long long)r->cold_work,
-              (unsigned long long)r->effective_work,
               (long long)r->cells_delta,
               (unsigned long long)r->tx_bytes);
   j_cstr(b, r->why);

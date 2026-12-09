@@ -1,7 +1,7 @@
 // Kindelia DevNode — Instant-Block Local Devnet & Dry-Run RPC Node
 //
-// Compiles directly against ../kindelia-chain/clang/ WITHOUT modifying a single
-// file inside kindelia-chain/.
+// Compiles directly against ../kindelia/clang/ WITHOUT modifying a single
+// file inside kindelia/.
 //
 // Features over reference `kindelia node`:
 //   - --instant (default ON, disable with --no-instant): immediately packs & mines
@@ -12,7 +12,7 @@
 //   - --net defaults to <now-2>:1 (difficulty 2^1) when omitted on a fresh dir.
 //   - POST /simulate[?from=<64-hex>&work=<u64>&size=<u64>]: dry-runs a NanoBend
 //     Tx body against the current tip without signing or spending Winternitz keys,
-//     returning { ok, retr, retr_u64s, work_used, cold_work, effective_work,
+//     returning { ok, retr, retr_u64s, work_used,
 //     cells_delta, why }.
 //   - POST /dev/mine[?n=<count>&to=<64-hex>]: mines N blocks synchronously.
 
@@ -286,7 +286,7 @@ static u32 dev_http_simulate(Node* n, Bytes* b, const char* query, const char* b
   Val retr  = 0;
   Exec e = {&next, node_height(n), work, 0, malloc(4 * sizeof(Call)), 1, 4, NULL, {0}};
 
-  FUEL = LEFT = work;
+  FUEL = work;
   u32 ok = body_load(copy, &entry, &last);
   e.work = FUEL;
   if (!ok) {
@@ -308,7 +308,7 @@ static u32 dev_http_simulate(Node* n, Bytes* b, const char* query, const char* b
   static char retr_text[1 << 16];
   u64  u64_cap = 16, u64_len = 0;
   u64* u64s = malloc(u64_cap * sizeof(u64));
-  u64  work_used = 0, cold_work = 0, effective_work = 0;
+  u64  work_used = 0;
   int64_t cells_delta = 0;
 
   if (ok) {
@@ -335,8 +335,6 @@ static u32 dev_http_simulate(Node* n, Bytes* b, const char* query, const char* b
     } else {
       e.work         = FUEL;
       work_used      = work >= e.work ? work - e.work : work;
-      cold_work      = work >= LEFT   ? work - LEFT   : work;
-      effective_work = work_used > cold_work ? work_used : cold_work;
       u64 kept_cells = val_keep(&next, TYPE_MAP); // Also calls heap_back().
       u64 cells_after = kept_cells + e.code;
       cells_delta = (int64_t)cells_after - (int64_t)cells_before;
@@ -350,8 +348,6 @@ static u32 dev_http_simulate(Node* n, Bytes* b, const char* query, const char* b
     }
   } else {
     work_used      = work >= e.work ? work - e.work : work;
-    cold_work      = work >= LEFT   ? work - LEFT   : work;
-    effective_work = work_used > cold_work ? work_used : cold_work;
     heap_back();
     vm_undo(mark);
   }
@@ -361,11 +357,9 @@ static u32 dev_http_simulate(Node* n, Bytes* b, const char* query, const char* b
     node_fill(n, n->chain.best);
   }
 
-  bytes_print(b, "{\"ok\":%u,\"work_used\":%llu,\"cold_work\":%llu,"
-                 "\"effective_work\":%llu,\"cells_delta\":%lld,\"why\":",
+  bytes_print(b, "{\"ok\":%u,\"work_used\":%llu,"
+                 "\"cells_delta\":%lld,\"why\":",
               ok, (unsigned long long)work_used,
-              (unsigned long long)cold_work,
-              (unsigned long long)effective_work,
               (long long)cells_delta);
   bytes_push(b, "\"", 1);
   bytes_quote(b, e.why, strlen(e.why));
@@ -587,11 +581,12 @@ int main(int argc, char** argv) {
     FD_SET(n.job.wake[0], &fds);
     http_wait(&n, &fds, &out, &top);
     int woke = select(top + 1, &fds, &out, NULL, &wait);
+    u32 read = 0;
     if (woke > 0) {
       if (FD_ISSET(n.job.wake[0], &fds)) {
         node_mined(&n);
       }
-      for (u32 i = 0; FD_ISSET(n.net.sock, &fds) && i < 256; i++) {
+      for (; FD_ISSET(n.net.sock, &fds) && read < 256; read++) {
         u8     kind;
         Addr   from;
         Reader r;
@@ -599,7 +594,8 @@ int main(int argc, char** argv) {
         node_hear(&n, kind, from, r);
       }
     }
-    left = node_turn(&n);
+    // As kindelia.c's own loop: a message that waits, and a Tx once the socket is empty.
+    left = node_turn(&n, 0) | (read < 256 && node_turn(&n, 1));
     if (INSTANT_MODE && n.mining && n.stale) {
       dev_drain_pool(&n);
     }

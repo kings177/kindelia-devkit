@@ -88,7 +88,7 @@ make CHAIN_DIR=/path/to/kindelia/clang
 ```
 
 Extra HTTP endpoints (in addition to all standard Kindelia `/info`, `/entry`, `/book`, `/tx`, `/check` routes):
-- `POST /simulate?from=<64-hex>&work=<u64>&size=<u64>` — dry-runs a NanoBend Tx body against the current tip without signing or spending Winternitz keys, returning `{ ok, retr, retr_u64s, work_used, cold_work, effective_work, cells_delta, why }`.
+- `POST /simulate?from=<64-hex>&work=<u64>&size=<u64>` — dry-runs a NanoBend Tx body against the current tip without signing or spending Winternitz keys, returning `{ ok, retr, retr_u64s, work_used, cells_delta, why }`.
 - `POST /dev/mine?n=<1..64>&to=<64-hex>` — synchronously mines `n` blocks.
 
 ## Using with AI Coding Agents
