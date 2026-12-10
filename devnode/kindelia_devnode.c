@@ -543,7 +543,6 @@ int main(int argc, char** argv) {
     die("cannot listen on TCP port %llu", (unsigned long long)http);
   }
   pthread_mutex_init(&n.job.lock, NULL);
-  if (pipe(n.job.wake)) die("no pipe");
   if (mine) {
     if (!hash_read(mine, &n.mine)) {
       die("--mine takes an address: 64 hex digits");
@@ -573,19 +572,18 @@ int main(int argc, char** argv) {
   for (u64 last = 0, left = 0;;) {
     fd_set fds;
     fd_set out;
-    struct timeval wait = {0, left ? 0 : 100000};
-    int top = n.net.sock > n.job.wake[0] ? n.net.sock : n.job.wake[0];
+    // kindelia.c's loop never waits, to run the next block a little sooner, and keeps a
+    // core busy. A test node waits up to 10 ms instead, so an idle one costs no CPU.
+    struct timeval wait = {0, left ? 0 : 10000};
+    int top = n.net.sock;
     FD_ZERO(&fds);
     FD_ZERO(&out);
     FD_SET(n.net.sock, &fds);
-    FD_SET(n.job.wake[0], &fds);
     http_wait(&n, &fds, &out, &top);
     int woke = select(top + 1, &fds, &out, NULL, &wait);
     u32 read = 0;
+    node_mined(&n);
     if (woke > 0) {
-      if (FD_ISSET(n.job.wake[0], &fds)) {
-        node_mined(&n);
-      }
       for (; FD_ISSET(n.net.sock, &fds) && read < 256; read++) {
         u8     kind;
         Addr   from;
