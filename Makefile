@@ -45,12 +45,12 @@ $(BUILD):
 
 sim: $(BUILD)/kindelia-sim
 
-$(BUILD)/kindelia-sim: sim/kindelia_sim.c $(CHAIN) | check-chain $(BUILD)
+$(BUILD)/kindelia-sim: sim/kindelia_sim.c sim/sim_exec.h $(CHAIN) | check-chain $(BUILD)
 	$(CC) -O2 -I$(CHAIN_DIR) -pthread -o $@ sim/kindelia_sim.c
 
 devnode: $(BUILD)/kindelia-devnode
 
-$(BUILD)/kindelia-devnode: devnode/kindelia_devnode.c $(CHAIN) | check-chain $(BUILD)
+$(BUILD)/kindelia-devnode: devnode/kindelia_devnode.c sim/sim_exec.h $(CHAIN) | check-chain $(BUILD)
 	$(CC) -O2 -I$(CHAIN_DIR) -pthread -o $@ devnode/kindelia_devnode.c
 
 kindelia: $(BUILD)/kindelia

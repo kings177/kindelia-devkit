@@ -79,7 +79,7 @@ async function main() {
     for (let i = 0; i < 3; i++) {
       const kPath = path.join(tmpDir, `key_${i}.key`);
       const offAddr = await ensureWalletOffline(kPath, start, level);
-      const { stdout } = await execFileAsync(DEFAULT_KINDELIA_BIN, ['key', kPath, '--node', `127.0.0.1:${port}`]);
+      const { stdout } = await execFileAsync(DEFAULT_KINDELIA_BIN, ['key', kPath, '--node', `127.0.0.1:${udp}`]);
       const cliAddr = stdout.trim().split(/\s+/).pop().toLowerCase();
       assert.equal(offAddr, cliAddr);
       const rawHex = (await fs.readFile(kPath, 'utf8')).trim();

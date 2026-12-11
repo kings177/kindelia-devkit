@@ -87,7 +87,11 @@ make CHAIN_DIR=/path/to/kindelia/clang
   --mine-init 3
 ```
 
-Extra HTTP endpoints (in addition to all standard Kindelia `/info`, `/entry`, `/book`, `/tx`, `/check` routes):
+`--port` is the node's peer port (TCP): peers dial it, and the chain's wallet commands (`kindelia key|send|deploy|run --node HOST:PORT`) speak it. `--http` is the devnode's JSON API, which says the peer port in `/info` (`port`), so `KindeliaClient` needs the HTTP URL alone.
+
+The chain's own node no longer answers JSON on `/info`, `/entry/ADDR`, `/block/HASH`, `/tx/HASH`, `/txs`, `POST /tx` or `POST /check`. The devnode still does, with the same fields, beside the explorer's `/blocks`, `/book` and `/pool`. A Tx in a block says `height` and `why` (empty: it ran).
+
+Extra HTTP endpoints:
 - `POST /simulate?from=<64-hex>&work=<u64>&size=<u64>` — dry-runs a NanoBend Tx body against the current tip without signing or spending Winternitz keys, returning `{ ok, retr, retr_u64s, work_used, cells_delta, why }`.
 - `POST /dev/mine?n=<1..64>&to=<64-hex>` — synchronously mines `n` blocks.
 
