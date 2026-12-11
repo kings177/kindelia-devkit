@@ -19,6 +19,15 @@
 //   {"cmd":"snapshot"}
 //   {"cmd":"revert","id":K}
 //   {"cmd":"quit"}
+//
+// Follows the chain's tx_apply (exec.c): a run pays its account's walk and
+// each first read of a kept page from its work, the account's own set is among
+// the cells that it writes, and its work and size must be at least a Tx's
+// (2^22 work; its bytes and 64 cells, when a size is given). `cells_delta` is
+// the cells that the Tx writes, each 16 bytes of its size: the state is kept
+// by appending, so a Tx pays what it writes, not what the state grew by.
+// Where it departs from the chain: no signature and no fee, and a `from` that
+// is no account still runs (a node refuses its Tx), so `eval` needs none.
 
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -41,7 +50,7 @@
 #include "exec.c"
 
 #define SIM_BLOCK_SIZE ((u64)1 << 14)
-#define SIM_BLOCK_WORK ((u64)1 << 28)
+#define SIM_BLOCK_WORK ((u64)1 << 25)
 #define SIM_DEFAULT_WORK ((u64)33554432)
 #define SIM_MAX_SNAPS 64
 
@@ -71,12 +80,129 @@ static double now_ms_f(void) {
   return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 
+// Values, read by hand and free of work (PAY is NULL outside a run)
+// -----------------------------------------------------------------
+
+// The text of v, of type t, in the `room` bytes at text: cut if longer. As the
+// chain's explorer shows a value (explorer.c, val_show): FLOW holds what is
+// left to print.
+static void sim_val_text(Val v, u32 t, char* text, u64 room) {
+  Val*  sp  = FLOW;
+  Type* U   = TYPES;
+  u64   len = 0;
+  u64   max = room - 1;
+#define SIM_PUT(c) do { if (len < max) text[len++] = (c); } while (0)
+  for (;;) {
+    if (len >= max) {
+      break;
+    }
+    Type* T = &TYPES[t];
+    if (T->tag == SUM) {
+      do {
+        v = val_boxed(v) ? val_at(v)[0] : v;
+        t = v & 1 ? T->b : T->a;
+        SIM_PUT("-+"[v & 1]);
+        v = val_peel(v);
+        v = TYPES[t].tag == U64 ? val_at(v)[0] : v;
+        Type* S = T;
+        T = U;
+        U = S;
+      } while (t == T - TYPES);
+      continue;
+    }
+    if (T->tag == AND) {
+      Val* cell = val_at(v);
+      SIM_PUT('(');
+      *sp++ = NIL;
+      *sp++ = cell[1];
+      *sp++ = T->b;
+      v = cell[0];
+      t = T->a;
+      continue;
+    }
+    if (T->tag == U64) {
+      char digits[24];
+      snprintf(digits, sizeof digits, "%llu", v);
+      for (char* d = digits; *d; d++) {
+        SIM_PUT(*d);
+      }
+    } else {
+      SIM_PUT('$');
+    }
+    u32 more = 0;
+    while (sp != FLOW) {
+      t = (u32)*--sp;
+      if (t != NIL) {
+        v = *--sp;
+        SIM_PUT(',');
+        more = 1;
+        break;
+      }
+      SIM_PUT(')');
+    }
+    if (!more) {
+      break;
+    }
+  }
+#undef SIM_PUT
+  text[len] = 0;
+}
+
+// The cells of v, of type t: each once for each path that reaches it, as a
+// keep counts them (keep.c, val_keep).
+static u64 sim_val_cells(Val v, u32 t) {
+  u64  room  = 1024;
+  u64  size  = 0;
+  u64  cells = 0;
+  u64* todo  = malloc(room * sizeof *todo);
+  todo[size++] = v;
+  todo[size++] = t;
+  while (size) {
+    u32 at = (u32)todo[--size];
+    Val w  = todo[--size];
+    u32 k  = NIL;
+    u64 in = val_in(w, at, &k);
+    if (!in) {
+      continue;
+    }
+    Val* cell = HEAP + 2 * in;
+    cells++;
+    for (u32 i = 0; i < 2; i++) {
+      u32 part = word_type(k, cell, i);
+      if (part) {
+        if (size + 2 > room) {
+          room *= 2;
+          todo  = realloc(todo, room * sizeof *todo);
+        }
+        todo[size++] = cell[i];
+        todo[size++] = part;
+      }
+    }
+  }
+  free(todo);
+  return cells;
+}
+
 // JSON Output Helpers
 // -------------------
 
+// Pushes text as the inside of a JSON string.
+static void sim_quote(Bytes* b, const char* text, u64 size) {
+  for (u64 i = 0; i < size; i++) {
+    u8 c = (u8)text[i];
+    if (c == '"' || c == '\\') {
+      bytes_print(b, "\\%c", c);
+    } else if (c < 32) {
+      bytes_print(b, "\\u%04x", c);
+    } else {
+      bytes_push(b, &c, 1);
+    }
+  }
+}
+
 static void j_str(Bytes* b, const char* s, u64 len) {
   bytes_push(b, "\"", 1);
-  bytes_quote(b, s, len);
+  sim_quote(b, s, len);
   bytes_push(b, "\"", 1);
 }
 
@@ -101,17 +227,17 @@ static void j_entry_fields(Bytes* b, Hash addr, Entry e) {
     bytes_print(b, "\"kind\":\"account\",\"key\":\"%s\"", hash_text(e.key));
   } else if (e.kind == CONT) {
     u32 stat = type_stat(e.main);
-    val_text(e.stat, stat, text, sizeof text);
+    sim_val_text(e.stat, stat, text, sizeof text);
     bytes_print(b, "\"kind\":\"contract\",\"main\":%llu,\"cells\":%llu,\"stat\":",
                 (unsigned long long)e.main,
-                (unsigned long long)(CELLS(stat) ? val_size(e.stat) : 0));
+                (unsigned long long)sim_val_cells(e.stat, stat));
     j_cstr(b, text);
   } else {
     bytes_print(b, "\"kind\":\"none\"");
   }
 }
 
-// Exact Defn Tx Byte Accounting (matches kindelia.c L703-720 byte-for-byte)
+// Exact Defn Tx Byte Accounting (the body that `kindelia deploy` signs: kindelia.c, kindelia_run)
 // -------------------------------------------------------------------------
 
 static void sim_defn_metrics(const char* text, u64 text_len, Mark was,
@@ -162,7 +288,7 @@ static void sim_result_free(SimResult* r) {
   memset(r, 0, sizeof *r);
 }
 
-// Identical to exec_loop in exec.c L310-339, but captures the body's Done answer.
+// Identical to exec_loop in exec.c, but captures the body's Done answer.
 static u32 sim_exec_loop(Exec* e, Val io, Val* retr_out) {
   for (;;) {
     Call* c = &e->calls[e->depth - 1];
@@ -196,9 +322,10 @@ static u32 sim_exec_loop(Exec* e, Val io, Val* retr_out) {
 }
 
 // Extract a Data value into a text buffer and u64 array BEFORE heap_back/val_keep.
+// Read by hand with PAY NULL: the sim's own reads cost the run no work.
 static void capture_data(Val v, char** out_text, u64** out_u64s, u64* out_count) {
   static char buf[1 << 18];
-  val_text(v, TYPE_DATA, buf, sizeof buf);
+  sim_val_text(v, TYPE_DATA, buf, sizeof buf);
   *out_text = strdup(buf);
 
   u64 cap = 16;
@@ -218,6 +345,47 @@ static void capture_data(Val v, char** out_text, u64** out_u64s, u64* out_count)
   *out_count = len;
 }
 
+// The account's walk, paid from the run's work before a page of it is touched
+// (tx_apply's first read): 0 if the work does not pay it.
+static u32 sim_walk(Exec* e, Val root, Hash from, Entry* payer) {
+  PAY = &e->work;
+  if (setjmp(UNPAID)) {
+    PAY = NULL;
+    return 0;
+  }
+  *payer = state_get(root, from);
+  PAY = NULL;
+  return 1;
+}
+
+// The body's run, as tx_apply's: the account's set first (a Tx always writes
+// its account: the fee and the next key), then the main and what it leads to,
+// each read of the kept state paid from the work.
+static u32 sim_run(Exec* e, Hash from, const Entry* payer, u32* entry, Def last,
+                   u32 stat, Val* retr) {
+  Val io;
+  PAY = &e->work;
+  if (setjmp(UNPAID)) {
+    PAY = NULL;
+    exec_fail(e, "out of work");
+    return 0;
+  }
+  if (payer->kind == USER) {
+    state_put(e->root, from, *payer);
+  }
+  e->entry    = entry;
+  e->calls[0] = (Call){from, from, last.ret, 0, 0, 0};
+  u32 ok = exec_call(e, e->calls, val_sign(UNIT, TYPES[stat].a, 0), 0,
+                     data_val(NULL, 0), &io)
+        && sim_exec_loop(e, io, retr);
+  PAY = NULL;
+  return ok;
+}
+
+// Runs a body as the Tx of `from` would run it (exec.c, tx_apply), less the
+// signature and the fee. `size` 0 asks no room: any number of cells fits.
+// *root is a kept value, and stays one: a run that is not committed, or that
+// fails, leaves the state, the Book and the kept cells' end as they were.
 static void sim_exec_body(Val* root, Hash from, u64 height, const char* body,
                           u64 work, u64 size, u32 commit, SimResult* out) {
   memset(out, 0, sizeof *out);
@@ -225,79 +393,67 @@ static void sim_exec_body(Val* root, Hash from, u64 height, const char* body,
   u64 body_len     = strlen(body);
   out->tx_bytes    = TX_BYTES + body_len;
 
-  u64  cells_before = val_size(*root);
-  Val  paid = *root;
-  Val  next = paid;
+  u64  room = size == 0 ? HEAP_RUN
+            : size < out->tx_bytes ? 0 : (size - out->tx_bytes) / 16;
+  Val  next = *root;
   Mark mark = book_mark();
 
-  u8*  entry = NULL;
-  Def  last  = {0};
-  u32  stat  = 0;
-  Val  io    = 0;
-  Val  retr  = 0;
+  u32*  entry = NULL;
+  Def   last  = {0};
+  u32   stat  = 0;
+  Val   retr  = 0;
+  Entry payer = {0};
 
   char* copy = malloc(body_len + 1);
   memcpy(copy, body, body_len + 1);
 
   Exec e = {&next, height, work, 0, malloc(4 * sizeof(Call)), 1, 4, NULL, {0}};
 
-  FUEL = work;
-  u32 ok = body_load(copy, &entry, &last);
-  e.work = FUEL;
-  if (!ok) {
-    exec_fail(&e, "body: %s", WHY);
-  } else if (!entry || !def_main(last, &stat) || TYPES[stat].tag != SUM
-             || TYPES[TYPES[stat].a].tag != TOP) {
+  page_clear();
+  u32 ok = 1;
+  if (work < LEAST_WORK || room < LEAST_ROOM) {
     ok = 0;
-    exec_fail(&e, "body: its last definition is not a main");
+    exec_fail(&e, "the work or the size is under a Tx's least");
+  } else if (!sim_walk(&e, *root, from, &payer)) {
+    ok = 0;
+    exec_fail(&e, "the work does not pay its account's walk");
   }
   if (ok) {
-    MET        = 0;
-    e.entry    = entry;
-    e.calls[0] = (Call){from, from, last.ret, 0, 0, 0};
-    ok = exec_call(&e, e.calls, val_sign(UNIT, TYPES[stat].a, 0), 0,
-                   data_val(NULL, 0), &io)
-      && sim_exec_loop(&e, io, &retr);
+    FUEL = e.work;
+    ok = body_load(copy, &entry, &last);
+    e.work = FUEL;
+    if (!ok) {
+      exec_fail(&e, "body: %s", WHY);
+    } else if (!entry || !def_main(last, &stat) || TYPES[stat].tag != SUM
+               || TYPES[TYPES[stat].a].tag != TOP) {
+      ok = 0;
+      exec_fail(&e, "body: its last definition is not a main");
+    }
+  }
+  if (ok) {
+    ok = sim_run(&e, from, &payer, entry, last, stat, &retr);
   }
 
+  out->work_used = work >= e.work ? work - e.work : work;
   if (ok) {
     // CRITICAL: Capture `retr` BEFORE val_keep() because val_keep() calls heap_back()!
     capture_data(retr, &out->retr_text, &out->retr_u64s, &out->retr_count);
+    out->code_cells = e.code;
 
-    FUEL = e.work;
-    if (!val_pay(next, TYPE_MAP)) {
+    // Kept with no limit, so the cells written are known even when they do not
+    // fit; the verdict is tx_apply's (code + kept cells > room).
+    u64 kept = val_keep(&next, TYPE_MAP, HEAP_RUN);
+    out->cells_delta = (int64_t)(kept + e.code);
+    if (kept + e.code > room) {
       ok = 0;
-      e.work = FUEL;
-      heap_back();
-      exec_fail(&e, "%s", WHY);
+      exec_fail(&e, "out of size");
       vm_undo(mark);
+    } else if (commit) {
+      *root = next;
     } else {
-      e.work = FUEL;
-      u64 work_used = work >= e.work ? work - e.work : work;
-      out->work_used      = work_used;
-      out->code_cells     = e.code;
-
-      u64 kept_cells = val_keep(&next, TYPE_MAP); // Also runs heap_back().
-      u64 cells_after = kept_cells + e.code;
-      out->cells_delta = (int64_t)cells_after - (int64_t)cells_before;
-
-      if (size > 0 && (size < out->tx_bytes
-                       || cells_after > cells_before + (size - out->tx_bytes) / 16)) {
-        ok = 0;
-        exec_fail(&e, "out of size");
-        val_lose(next);
-        vm_undo(mark);
-      } else if (commit) {
-        val_lose(paid);
-        *root = next;
-      } else {
-        val_lose(next);
-        vm_undo(mark);
-      }
+      vm_undo(mark);
     }
   } else {
-    u64 work_used = work >= e.work ? work - e.work : work;
-    out->work_used      = work_used;
     heap_back();
     vm_undo(mark);
   }
@@ -642,7 +798,7 @@ static int cmd_eval(int argc, char** argv) {
   double t0 = now_ms_f();
   vm_init();
   Val root = map_none();
-  val_keep(&root, TYPE_MAP);
+  val_keep(&root, TYPE_MAP, HEAP_RUN);
 
   const char* u64_expr  = NULL;
   const char* data_expr = NULL;
@@ -725,7 +881,6 @@ static int cmd_eval(int argc, char** argv) {
   bytes_free(&body);
   u32 ok = res.ok;
   sim_result_free(&res);
-  val_lose(root);
   return ok ? 0 : 1;
 }
 
@@ -742,7 +897,7 @@ typedef struct {
 static int cmd_session(void) {
   vm_init();
   Val root = map_none();
-  val_keep(&root, TYPE_MAP);
+  val_keep(&root, TYPE_MAP, HEAP_RUN);
   u64  height = 0;
   Snap snaps[SIM_MAX_SNAPS];
   memset(snaps, 0, sizeof snaps);
@@ -787,8 +942,7 @@ static int cmd_session(void) {
         e.coin += req.coin;
         Val next = root;
         state_put(&next, addr, e);
-        val_keep(&next, TYPE_MAP);
-        val_lose(root);
+        val_keep(&next, TYPE_MAP, HEAP_RUN);
         root = next;
         bytes_print(&out, "{\"ok\":true,");
         j_entry_fields(&out, addr, state_get(root, addr));
@@ -855,7 +1009,7 @@ static int cmd_session(void) {
           Entry ce = state_get(root, caddr);
           if (ce.kind == CONT) {
             static char stbuf[1 << 18];
-            val_text(ce.stat, type_stat(ce.main), stbuf, sizeof stbuf);
+            sim_val_text(ce.stat, type_stat(ce.main), stbuf, sizeof stbuf);
             bytes_print(&out, ",\"stat\":");
             j_cstr(&out, stbuf);
           }
@@ -921,7 +1075,8 @@ static int cmd_session(void) {
       if (slot < 0) {
         bytes_print(&out, "{\"ok\":false,\"why\":\"snapshot limit reached\"}\n");
       } else {
-        snaps[slot] = (Snap){1, val_hold(root), book_mark(), height};
+        // A kept value never changes: a state held is its root and its mark.
+        snaps[slot] = (Snap){1, root, book_mark(), height};
         bytes_print(&out, "{\"ok\":true,\"id\":%d,\"height\":%llu,\"book\":%u}\n",
                     slot, (unsigned long long)height, BOOK_LEN);
       }
@@ -929,16 +1084,18 @@ static int cmd_session(void) {
       if (req.id >= SIM_MAX_SNAPS || !snaps[req.id].used) {
         bytes_print(&out, "{\"ok\":false,\"why\":\"unknown snapshot id\"}\n");
       } else {
-        // Invalidate any newer snapshots whose Book marks are now beyond the reverted mark.
+        // Going back sets the kept cells' end and the Book back: a snapshot taken
+        // after this one stands on cells and files that are then written over.
         Mark target_mark = snaps[req.id].mark;
         for (int i = 0; i < SIM_MAX_SNAPS; i++) {
-          if (snaps[i].used && i != (int)req.id && snaps[i].mark.book > target_mark.book) {
-            val_lose(snaps[i].root);
+          if (snaps[i].used && i != (int)req.id
+              && (snaps[i].mark.end > target_mark.end
+                  || snaps[i].mark.book > target_mark.book
+                  || snaps[i].mark.text > target_mark.text)) {
             snaps[i].used = 0;
           }
         }
-        val_lose(root);
-        root   = val_hold(snaps[req.id].root);
+        root   = snaps[req.id].root;
         height = snaps[req.id].height;
         vm_undo(target_mark);
         bytes_print(&out, "{\"ok\":true,\"id\":%u,\"height\":%llu,\"book\":%u}\n",
@@ -954,15 +1111,11 @@ static int cmd_session(void) {
     json_req_free(&req);
   }
 
-  for (int i = 0; i < SIM_MAX_SNAPS; i++) {
-    if (snaps[i].used) val_lose(snaps[i].root);
-  }
-  val_lose(root);
   free(line);
   return 0;
 }
 
-int main(int argc, char** argv) {
+static int sim_main(int argc, char** argv) {
   if (argc < 2) {
     fprintf(stderr,
       "usage:\n"
@@ -976,4 +1129,24 @@ int main(int argc, char** argv) {
   if (!strcmp(argv[1], "session")) return cmd_session();
   fprintf(stderr, "kindelia-sim: unknown subcommand %s\n", argv[1]);
   return 1;
+}
+
+// The process runs on the stack of NanoBend's loads (stack_main), as the
+// chain's own does: a file nests as deep there as it does on a node.
+typedef struct {
+  int    argc;
+  char** argv;
+  int    rc;
+} SimMain;
+
+static void* sim_main_work(void* arg) {
+  SimMain* m = arg;
+  m->rc = sim_main(m->argc, m->argv);
+  return NULL;
+}
+
+int main(int argc, char** argv) {
+  SimMain m = {argc, argv, 1};
+  stack_main(sim_main_work, &m);
+  return m.rc;
 }
